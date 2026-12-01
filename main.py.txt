@@ -1,0 +1,430 @@
+
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <queue>
+#include <algorithm>
+#include <iomanip>
+#include <string>
+#include <stdexcept>
+
+using namespace std;
+
+// -------------------- Data Structures --------------------
+
+struct Process {
+    string pid;
+    int arrival;
+    int burst;
+    int remaining;
+
+    int completion = 0;
+    int turnaround = 0;
+    int waiting = 0;
+    int response = 0;
+
+    int firstStart = -1;
+};
+
+struct Segment {
+    string pid;
+    int start;
+    int end;
+};
+
+struct Result {
+    vector<Process> processes;
+    vector<Segment> gantt;
+
+    double avgWaiting = 0;
+    double avgTurnaround = 0;
+    double avgResponse = 0;
+};
+
+// -------------------- Read Input File --------------------
+
+vector<Process> readProcesses(const string& filename) {
+    ifstream file(filename);
+
+    if (!file.is_open()) {
+        throw runtime_error("Cannot open input file: " + filename);
+    }
+
+    int n;
+    if (!(file >> n) || n <= 0) {
+        throw runtime_error("Invalid number of processes.");
+    }
+
+    vector<Process> processes;
+
+    for (int i = 0; i < n; i++) {
+        Process p;
+
+        if (!(file >> p.pid >> p.arrival >> p.burst)) {
+            throw runtime_error("Invalid process data in input file.");
+        }
+
+        if (p.arrival < 0 || p.burst <= 0) {
+            throw runtime_error("Arrival must be >= 0 and burst must be > 0.");
+        }
+
+        p.remaining = p.burst;
+        processes.push_back(p);
+    }
+
+    string extra;
+    if (file >> extra) {
+        throw runtime_error("Unexpected extra data in input file.");
+    }
+
+    return processes;
+}
+
+// -------------------- Calculate Statistics --------------------
+
+void calculateStatistics(Result& result) {
+    int n = result.processes.size();
+
+    double totalWaiting = 0;
+    double totalTurnaround = 0;
+    double totalResponse = 0;
+
+    for (auto& p : result.processes) {
+        p.turnaround = p.completion - p.arrival;
+        p.waiting = p.turnaround - p.burst;
+        p.response = p.firstStart - p.arrival;
+
+        totalWaiting += p.waiting;
+        totalTurnaround += p.turnaround;
+        totalResponse += p.response;
+    }
+
+    result.avgWaiting = totalWaiting / n;
+    result.avgTurnaround = totalTurnaround / n;
+    result.avgResponse = totalResponse / n;
+}
+
+// -------------------- FCFS Scheduling --------------------
+
+Result runFCFS(const vector<Process>& input) {
+    Result result;
+    result.processes = input;
+
+    // Sort processes by arrival time.
+    stable_sort(
+        result.processes.begin(),
+        result.processes.end(),
+        [](const Process& a, const Process& b) {
+            return a.arrival < b.arrival;
+        }
+    );
+
+    int currentTime = 0;
+
+    for (auto& p : result.processes) {
+
+        // CPU is idle if no process has arrived.
+        if (currentTime < p.arrival) {
+            result.gantt.push_back({
+                "IDLE", currentTime, p.arrival
+            });
+
+            currentTime = p.arrival;
+        }
+
+        p.firstStart = currentTime;
+
+        int start = currentTime;
+        currentTime += p.burst;
+
+        p.completion = currentTime;
+
+        result.gantt.push_back({
+            p.pid, start, currentTime
+        });
+    }
+
+    calculateStatistics(result);
+
+    return result;
+}
+
+// -------------------- Round Robin Scheduling --------------------
+
+Result runRoundRobin(const vector<Process>& input, int quantum) {
+    if (quantum <= 0) {
+        throw runtime_error("Time Quantum must be greater than zero.");
+    }
+
+    Result result;
+    result.processes = input;
+
+    // Sort by arrival time.
+    stable_sort(
+        result.processes.begin(),
+        result.processes.end(),
+        [](const Process& a, const Process& b) {
+            return a.arrival < b.arrival;
+        }
+    );
+
+    queue<int> readyQueue;
+
+    int n = result.processes.size();
+    int currentTime = 0;
+    int nextProcess = 0;
+    int completed = 0;
+
+    while (completed < n) {
+
+        // Add all processes that have arrived.
+        while (nextProcess < n &&
+               result.processes[nextProcess].arrival <= currentTime) {
+
+            readyQueue.push(nextProcess);
+            nextProcess++;
+        }
+
+        // If the queue is empty, CPU is idle.
+        if (readyQueue.empty()) {
+
+            if (nextProcess < n) {
+                int nextArrival =
+                    result.processes[nextProcess].arrival;
+
+                result.gantt.push_back({
+                    "IDLE", currentTime, nextArrival
+                });
+
+                currentTime = nextArrival;
+            }
+
+            continue;
+        }
+
+        int index = readyQueue.front();
+        readyQueue.pop();
+
+        Process& p = result.processes[index];
+
+        // Record the first time this process starts.
+        if (p.firstStart == -1) {
+            p.firstStart = currentTime;
+        }
+
+        int start = currentTime;
+
+        // Execute for one quantum or until completion.
+        int executionTime = min(quantum, p.remaining);
+
+        currentTime += executionTime;
+        p.remaining -= executionTime;
+
+        result.gantt.push_back({
+            p.pid, start, currentTime
+        });
+
+        // Add newly arrived processes to the queue.
+        while (nextProcess < n &&
+               result.processes[nextProcess].arrival <= currentTime) {
+
+            readyQueue.push(nextProcess);
+            nextProcess++;
+        }
+
+        // If process is not finished, return it to the queue.
+        if (p.remaining > 0) {
+            readyQueue.push(index);
+        } else {
+            p.completion = currentTime;
+            completed++;
+        }
+    }
+
+    calculateStatistics(result);
+
+    return result;
+}
+
+// -------------------- Display Gantt Chart --------------------
+
+void displayGantt(const vector<Segment>& gantt) {
+    cout << "\nGantt Chart:\n\n";
+
+    cout << " ";
+
+    for (const auto& s : gantt) {
+        cout << "+";
+        for (int i = 0; i < 7; i++) {
+            cout << "-";
+        }
+    }
+    cout << "+\n";
+
+    cout << "|";
+
+    for (const auto& s : gantt) {
+        cout << setw(4) << left << s.pid;
+        cout << "   |";
+    }
+
+    cout << "\n ";
+
+    for (const auto& s : gantt) {
+        cout << "+";
+        for (int i = 0; i < 7; i++) {
+            cout << "-";
+        }
+    }
+    cout << "+\n";
+
+    if (!gantt.empty()) {
+        cout << gantt[0].start;
+
+        for (const auto& s : gantt) {
+            cout << setw(8) << right << s.end;
+        }
+    }
+
+    cout << "\n";
+}
+
+// -------------------- Display Results Table --------------------
+
+void displayResults(const Result& result, const string& title) {
+    cout << "\n========================================\n";
+    cout << "        " << title << " RESULTS\n";
+    cout << "========================================\n";
+
+    cout << left
+         << setw(10) << "PID"
+         << setw(10) << "AT"
+         << setw(10) << "BT"
+         << setw(10) << "CT"
+         << setw(10) << "TAT"
+         << setw(10) << "WT"
+         << setw(10) << "RT"
+         << "\n";
+
+    cout << string(70, '-') << "\n";
+
+    for (const auto& p : result.processes) {
+        cout << left
+             << setw(10) << p.pid
+             << setw(10) << p.arrival
+             << setw(10) << p.burst
+             << setw(10) << p.completion
+             << setw(10) << p.turnaround
+             << setw(10) << p.waiting
+             << setw(10) << p.response
+             << "\n";
+    }
+
+    cout << fixed << setprecision(2);
+
+    cout << "\nAverage Waiting Time: "
+         << result.avgWaiting << "\n";
+
+    cout << "Average Turnaround Time: "
+         << result.avgTurnaround << "\n";
+
+    cout << "Average Response Time: "
+         << result.avgResponse << "\n";
+
+    displayGantt(result.gantt);
+}
+
+// -------------------- Compare Algorithms --------------------
+
+void compareResults(const Result& fcfs, const Result& rr) {
+    cout << "\n========================================\n";
+    cout << "          ALGORITHMS COMPARISON\n";
+    cout << "========================================\n";
+
+    cout << left
+         << setw(25) << "Metric"
+         << setw(15) << "FCFS"
+         << setw(15) << "Round Robin"
+         << "\n";
+
+    cout << string(55, '-') << "\n";
+
+    cout << fixed << setprecision(2);
+
+    cout << left
+         << setw(25) << "Average Waiting"
+         << setw(15) << fcfs.avgWaiting
+         << setw(15) << rr.avgWaiting << "\n";
+
+    cout << left
+         << setw(25) << "Average Turnaround"
+         << setw(15) << fcfs.avgTurnaround
+         << setw(15) << rr.avgTurnaround << "\n";
+
+    cout << left
+         << setw(25) << "Average Response"
+         << setw(15) << fcfs.avgResponse
+         << setw(15) << rr.avgResponse << "\n";
+
+    cout << "\nBetter results (lower time):\n";
+
+    cout << "Waiting Time: "
+         << (fcfs.avgWaiting < rr.avgWaiting ? "FCFS" :
+             rr.avgWaiting < fcfs.avgWaiting ? "Round Robin" :
+             "Both are equal") << "\n";
+
+    cout << "Turnaround Time: "
+         << (fcfs.avgTurnaround < rr.avgTurnaround ? "FCFS" :
+             rr.avgTurnaround < fcfs.avgTurnaround ? "Round Robin" :
+             "Both are equal") << "\n";
+
+    cout << "Response Time: "
+         << (fcfs.avgResponse < rr.avgResponse ? "FCFS" :
+             rr.avgResponse < fcfs.avgResponse ? "Round Robin" :
+             "Both are equal") << "\n";
+}
+
+// -------------------- Main Function --------------------
+
+int main() {
+    try {
+        cout << "========================================\n";
+        cout << "       CPU SCHEDULING SIMULATOR\n";
+        cout << "========================================\n";
+
+        vector<Process> processes =
+            readProcesses("processes.txt");
+
+        cout << "\nProcesses loaded successfully!\n";
+        cout << "Number of processes: "
+             << processes.size() << "\n";
+
+        int quantum;
+
+        cout << "\nEnter Round Robin Time Quantum: ";
+        if (!(cin >> quantum) || quantum <= 0) {
+            throw runtime_error("Invalid Time Quantum.");
+        }
+
+        // Run FCFS.
+        Result fcfs = runFCFS(processes);
+
+        // Run Round Robin.
+        Result rr = runRoundRobin(processes, quantum);
+
+        // Display FCFS results.
+        displayResults(fcfs, "FCFS");
+
+        // Display Round Robin results.
+        displayResults(rr, "ROUND ROBIN");
+
+        // Compare both algorithms.
+        compareResults(fcfs, rr);
+
+    } catch (const exception& e) {
+        cerr << "\nERROR: " << e.what() << "\n";
+        return 1;
+    }
+
+    return 0;
+}
